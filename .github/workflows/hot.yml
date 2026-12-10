@@ -69,6 +69,7 @@ jobs:
           LIFE=$(( ${TTL:-300} * 60 ))
           HOT_WORK="$HOME/work" HOT_TOKEN="$SECRET" HOT_PORT=8099 \
             HOT_IDLE=1500 HOT_LIFE=$LIFE \
+            BUS_REPO="$REPO" BUS_TOK="$PAT" \
             nohup python3 hotd.py > /tmp/hotd.log 2>&1 &
           HOTPID=$!
 
@@ -80,11 +81,17 @@ jobs:
             echo "الخادم لم يُقلع"; cat /tmp/hotd.log; exit 1; }
           echo "الخادم حيّ"
 
+          # القناة عبر المستودع تعمل دائماً؛ النفق تحسين للسرعة فقط،
+          # فلا نُفشل التشغيل كله إن رفضه المزوّد المجاني.
           ./tunnel.sh 8099 /tmp/tunnel_url || true
           URL=$(cat /tmp/tunnel_url 2>/dev/null || true)
-          [ -n "$URL" ] || { echo "النفق لم يُفتح"; cat /tmp/tunnel.log; exit 1; }
-          echo "::add-mask::$URL"
-          echo "النفق جاهز عبر: $(tail -2 /tmp/tunnel.log | head -1)"
+          if [ -n "$URL" ]; then
+            echo "::add-mask::$URL"
+            echo "النفق جاهز عبر: $(tail -2 /tmp/tunnel.log | head -1)"
+          else
+            echo "تعذّر النفق، نكتفي بالقناة عبر المستودع:"
+            tail -8 /tmp/tunnel.log || true
+          fi
 
           # النشر في متغيّر لا يُقرأ إلا بتوكن: لا يظهر في السجلّ العام
           VAL="$URL|$SECRET|$(date +%s)|$LIFE"
