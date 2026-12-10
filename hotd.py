@@ -388,6 +388,101 @@ ROUTES = {
 }
 
 
+# ──────────────────── قناة احتياطية عبر GitHub ────────────────────
+# الأنفاق المجانية هشّة: كلاودفلير ردّ 429، وserveo أعطى رابط لوحته.
+# فإضافةً إلى النفق نفتح قناة لا تحتاج نفقاً أصلاً: المستودع نفسه صندوق
+# بريد. التطبيق يضع ملف طلب، والآلة تستطلع وتردّ بملف جواب. أبطأ من
+# النفق بثانيتين، لكنه يعمل دائماً ما دام GitHub يعمل.
+BUS_REPO = os.environ.get('BUS_REPO', '')
+BUS_TOK = os.environ.get('BUS_TOK', '')
+BUS_API = 'https://api.github.com/repos/%s/contents/bus' % BUS_REPO
+
+
+def gh(method, url, body=None):
+    import urllib.request
+    import urllib.error
+    rq = urllib.request.Request(url, method=method)
+    rq.add_header('Authorization', 'Bearer ' + BUS_TOK)
+    rq.add_header('Accept', 'application/vnd.github+json')
+    rq.add_header('User-Agent', 'rev-hot')
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode('utf-8')
+        rq.add_header('Content-Type', 'application/json')
+    try:
+        with urllib.request.urlopen(rq, data, timeout=25) as r:
+            raw = r.read().decode('utf-8')
+            return r.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+    except Exception:
+        return 0, {}
+
+
+def bus_once():
+    """جولة واحدة: اقرأ الطلبات المعلّقة، نفّذها، اكتب الأجوبة."""
+    global LAST
+    code, items = gh('GET', BUS_API + '/req')
+    if code != 200 or not isinstance(items, list):
+        return False
+    did = False
+    for it in items:
+        name = it.get('name', '')
+        if not name.endswith('.json'):
+            continue
+        rid = name[:-5]
+        c2, blob = gh('GET', it.get('url', ''))
+        if c2 != 200:
+            continue
+        try:
+            raw = base64.b64decode(blob.get('content', '')).decode('utf-8')
+            d = json.loads(raw)
+        except Exception:
+            d = {}
+        # احذف الطلب أولاً: لو تعطّلت الآلة أثناء التنفيذ لا يُعاد الأمر
+        gh('DELETE', BUS_API + '/req/' + name,
+           {'message': 'req ' + rid, 'sha': it.get('sha', '')})
+        LAST = time.time()
+        fn = ROUTES.get(d.get('op', ''))
+        if not fn:
+            res = {'error': 'لا عملية باسم ' + str(d.get('op'))}
+        elif TOKEN and d.get('t') != TOKEN:
+            res = {'error': 'رمز غير صحيح'}
+        else:
+            try:
+                res = fn(d)
+            except Exception as e:
+                res = {'error': '%s: %s' % (type(e).__name__, e)}
+        txt = json.dumps(res, ensure_ascii=False)
+        if len(txt) > 700000:
+            res = {'error': 'الناتج أكبر من أن يمرّ عبر القناة؛ اكتبه '
+                            'في ملف واقرأ منه بالتجزئة.'}
+            txt = json.dumps(res, ensure_ascii=False)
+        gh('PUT', BUS_API + '/res/' + name,
+           {'message': 'res ' + rid,
+            'content': base64.b64encode(txt.encode('utf-8')).decode()})
+        did = True
+        LAST = time.time()
+    return did
+
+
+def bus_loop():
+    if not (BUS_REPO and BUS_TOK):
+        return
+    sys.stderr.write('قناة GitHub مفتوحة على %s\n' % BUS_REPO)
+    hot = 0.0
+    while True:
+        try:
+            if bus_once():
+                hot = time.time()
+        except Exception as e:
+            sys.stderr.write('قناة: %s\n' % e)
+        # استطلاع سريع بعد كل نشاط، وبطيء عند الهدوء، كي لا نستنفد
+        # حصّة الخمسة آلاف طلب في الساعة
+        gap = 0.9 if (time.time() - hot) < 120 else 3.0
+        time.sleep(gap)
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -449,6 +544,7 @@ def reaper():
 def main():
     os.makedirs(WORK, exist_ok=True)
     threading.Thread(target=reaper, daemon=True).start()
+    threading.Thread(target=bus_loop, daemon=True).start()
     srv = ThreadingHTTPServer(('127.0.0.1', PORT), H)
     srv.daemon_threads = True
     sys.stderr.write('hotd يستمع على %d\n' % PORT)
