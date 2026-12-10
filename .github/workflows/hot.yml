@@ -1,0 +1,161 @@
+name: hot
+
+# آلة ساخنة: تُقلع مرة واحدة وتبقى حيّة، فتصير الأوامر التالية
+# نداءات HTTP عادية بدل دورة إقلاع كاملة لكل أمر.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ttl:
+        description: دقائق الحياة
+        required: false
+        default: "300"
+
+permissions:
+  contents: read
+
+jobs:
+  hot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: تجهيز النفق
+        run: |
+          curl -sL --retry 3 -o /usr/local/bin/cfd \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /usr/local/bin/cfd
+          cfd --version
+
+      - name: استعادة مجلّد العمل
+        env:
+          PAT: ${{ secrets.GH_PAT }}
+          STATE: ${{ secrets.STATE_REPO }}
+        run: |
+          set +e
+          mkdir -p "$HOME/work"
+          if [ -n "$PAT" ] && [ -n "$STATE" ]; then
+            git clone --depth 1 --quiet \
+              "https://x-access-token:$PAT@github.com/$STATE.git" /tmp/st 2>/dev/null
+            if [ -d /tmp/st/state ]; then
+              cp -a /tmp/st/state/. "$HOME/work/" 2>/dev/null
+              echo "استُعيد $(find "$HOME/work" -type f | wc -l) ملفاً"
+            fi
+          fi
+          echo "المجلّد: $HOME/work"
+
+      - name: أدوات العمل
+        run: |
+          python3 -m pip install --quiet --upgrade pip 2>/dev/null || true
+          node --version; python3 --version; git --version
+
+      - name: تشغيل الآلة
+        env:
+          PAT: ${{ secrets.GH_PAT }}
+          STATE: ${{ secrets.STATE_REPO }}
+          REPO: ${{ github.repository }}
+          TTL: ${{ github.event.inputs.ttl }}
+        run: |
+          set -e
+          SECRET=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          echo "::add-mask::$SECRET"
+
+          LIFE=$(( ${TTL:-300} * 60 ))
+          HOT_WORK="$HOME/work" HOT_TOKEN="$SECRET" HOT_PORT=8099 \
+            HOT_IDLE=1500 HOT_LIFE=$LIFE \
+            nohup python3 hotd.py > /tmp/hotd.log 2>&1 &
+          HOTPID=$!
+
+          for i in $(seq 1 40); do
+            curl -sf http://127.0.0.1:8099/ping >/dev/null && break
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8099/ping >/dev/null || {
+            echo "الخادم لم يُقلع"; cat /tmp/hotd.log; exit 1; }
+          echo "الخادم حيّ"
+
+          nohup cfd tunnel --url http://127.0.0.1:8099 \
+            --no-autoupdate --protocol http2 > /tmp/cf.log 2>&1 &
+
+          URL=""
+          for i in $(seq 1 90); do
+            URL=$(grep -ohE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
+            [ -n "$URL" ] && break
+            sleep 1
+          done
+          [ -n "$URL" ] || { echo "النفق لم يُفتح"; tail -40 /tmp/cf.log; exit 1; }
+          echo "::add-mask::$URL"
+          echo "النفق جاهز"
+
+          for i in $(seq 1 20); do
+            curl -sf -m 8 "$URL/ping" >/dev/null && break
+            sleep 2
+          done
+
+          # النشر في متغيّر لا يُقرأ إلا بتوكن: لا يظهر في السجلّ العام
+          VAL="$URL|$SECRET|$(date +%s)|$LIFE"
+          CODE=$(curl -s -o /tmp/v.out -w '%{http_code}' -X PATCH \
+            -H "Authorization: token $PAT" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: rev-hot" \
+            "https://api.github.com/repos/$REPO/actions/variables/HOT_EP" \
+            -d "$(python3 -c "import json,os;print(json.dumps({'name':'HOT_EP','value':os.environ['V']}))" V="$VAL")")
+          if [ "$CODE" = "404" ]; then
+            CODE=$(curl -s -o /tmp/v.out -w '%{http_code}' -X POST \
+              -H "Authorization: token $PAT" \
+              -H "Accept: application/vnd.github+json" \
+              -H "User-Agent: rev-hot" \
+              "https://api.github.com/repos/$REPO/actions/variables" \
+              -d "$(python3 -c "import json,os;print(json.dumps({'name':'HOT_EP','value':os.environ['V']}))" V="$VAL")")
+          fi
+          echo "نشر العنوان: $CODE"
+          [ "$CODE" = "204" ] || [ "$CODE" = "201" ] || { cat /tmp/v.out; exit 1; }
+
+          echo "الآلة جاهزة وتستقبل الأوامر."
+
+          # حفظ دوريّ لمجلّد العمل، فلا يضيع شغل المستخدم بانتهاء الجلسة
+          (
+            while kill -0 $HOTPID 2>/dev/null; do
+              sleep 180
+              if [ -n "$PAT" ] && [ -n "$STATE" ]; then
+                rm -rf /tmp/push && mkdir -p /tmp/push
+                git clone --depth 1 --quiet \
+                  "https://x-access-token:$PAT@github.com/$STATE.git" /tmp/push 2>/dev/null || continue
+                rm -rf /tmp/push/state && mkdir -p /tmp/push/state
+                rsync -a --exclude '.git' --exclude 'node_modules' \
+                  --exclude '__pycache__' --max-size=40m \
+                  "$HOME/work/" /tmp/push/state/ 2>/dev/null || true
+                cd /tmp/push
+                git config user.email bot@rev.app
+                git config user.name rev-hot
+                git add -A >/dev/null 2>&1
+                git commit -qm "حفظ تلقائي $(date -u +%H:%M)" >/dev/null 2>&1 \
+                  && git push -q 2>/dev/null && echo "حُفظت الحالة"
+                cd - >/dev/null
+              fi
+            done
+          ) &
+
+          wait $HOTPID || true
+          echo "انتهت الجلسة."
+
+      - name: حفظ أخير
+        if: always()
+        env:
+          PAT: ${{ secrets.GH_PAT }}
+          STATE: ${{ secrets.STATE_REPO }}
+        run: |
+          set +e
+          [ -n "$PAT" ] && [ -n "$STATE" ] || exit 0
+          rm -rf /tmp/fin && git clone --depth 1 --quiet \
+            "https://x-access-token:$PAT@github.com/$STATE.git" /tmp/fin || exit 0
+          rm -rf /tmp/fin/state && mkdir -p /tmp/fin/state
+          rsync -a --exclude '.git' --exclude 'node_modules' \
+            --exclude '__pycache__' --max-size=40m \
+            "$HOME/work/" /tmp/fin/state/ 2>/dev/null
+          cd /tmp/fin
+          git config user.email bot@rev.app
+          git config user.name rev-hot
+          git add -A && git commit -qm "حفظ نهائي" && git push -q
+          echo "تم الحفظ النهائي."
