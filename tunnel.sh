@@ -15,7 +15,9 @@ wait_url() {
   # ينتظر ظهور رابط https في السجلّ المعطى
   local f="$1" secs="$2" pat="$3" i u
   for i in $(seq 1 "$secs"); do
-    u=$(grep -ohE "$pat" "$f" 2>/dev/null | head -1)
+    # تُستبعد صفحات لوحات المزوّدين: ليست أنفاقاً
+    u=$(grep -ohE "$pat" "$f" 2>/dev/null \
+        | grep -v -E 'console\.|dashboard\.|docs\.' | head -1)
     if [ -n "$u" ]; then printf '%s' "$u"; return 0; fi
     sleep 1
   done
@@ -23,10 +25,13 @@ wait_url() {
 }
 
 check() {
-  # لا نثق برابط قبل أن يردّ فعلاً
+  # لا نثق برابط قبل أن يردّ بآلتنا نحن. مجرّد رمز 200 لا يكفي: صفحة
+  # لوحة المزوّد تردّ 200 أيضاً، وقد أخذناها مرّة على أنها النفق.
   local u="$1" i
   for i in $(seq 1 12); do
-    if curl -sf -m 6 "$u/ping" >/dev/null 2>&1; then return 0; fi
+    if curl -sf -m 6 "$u/ping" 2>/dev/null | grep -q '"ok"'; then
+      return 0
+    fi
     sleep 2
   done
   return 1
