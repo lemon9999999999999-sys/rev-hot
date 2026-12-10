@@ -95,19 +95,23 @@ jobs:
 
           # النشر في متغيّر لا يُقرأ إلا بتوكن: لا يظهر في السجلّ العام
           VAL="$URL|$SECRET|$(date +%s)|$LIFE"
+          python3 - "$VAL" > /tmp/body.json <<'PY'
+          import json, sys
+          print(json.dumps({'name': 'HOT_EP', 'value': sys.argv[1]}))
+          PY
           CODE=$(curl -s -o /tmp/v.out -w '%{http_code}' -X PATCH \
             -H "Authorization: token $PAT" \
             -H "Accept: application/vnd.github+json" \
             -H "User-Agent: rev-hot" \
             "https://api.github.com/repos/$REPO/actions/variables/HOT_EP" \
-            -d "$(python3 -c "import json,os;print(json.dumps({'name':'HOT_EP','value':os.environ['V']}))" V="$VAL")")
+            -d @/tmp/body.json)
           if [ "$CODE" = "404" ]; then
             CODE=$(curl -s -o /tmp/v.out -w '%{http_code}' -X POST \
               -H "Authorization: token $PAT" \
               -H "Accept: application/vnd.github+json" \
               -H "User-Agent: rev-hot" \
               "https://api.github.com/repos/$REPO/actions/variables" \
-              -d "$(python3 -c "import json,os;print(json.dumps({'name':'HOT_EP','value':os.environ['V']}))" V="$VAL")")
+              -d @/tmp/body.json)
           fi
           echo "نشر العنوان: $CODE"
           [ "$CODE" = "204" ] || [ "$CODE" = "201" ] || { cat /tmp/v.out; exit 1; }
