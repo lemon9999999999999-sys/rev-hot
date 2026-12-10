@@ -26,7 +26,12 @@ jobs:
           curl -sL --retry 3 -o /usr/local/bin/cfd \
             https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
           chmod +x /usr/local/bin/cfd
-          cfd --version
+          cfd --version || true
+          curl -sL --retry 2 -o /tmp/bore.tgz \
+            https://github.com/ekzhang/bore/releases/download/v0.5.3/bore-v0.5.3-x86_64-unknown-linux-musl.tar.gz \
+            && tar -xzf /tmp/bore.tgz -C /usr/local/bin bore 2>/dev/null || true
+          chmod +x /usr/local/bin/bore 2>/dev/null || true
+          chmod +x tunnel.sh
 
       - name: استعادة مجلّد العمل
         env:
@@ -75,23 +80,11 @@ jobs:
             echo "الخادم لم يُقلع"; cat /tmp/hotd.log; exit 1; }
           echo "الخادم حيّ"
 
-          nohup cfd tunnel --url http://127.0.0.1:8099 \
-            --no-autoupdate --protocol http2 > /tmp/cf.log 2>&1 &
-
-          URL=""
-          for i in $(seq 1 90); do
-            URL=$(grep -ohE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/cf.log | head -1)
-            [ -n "$URL" ] && break
-            sleep 1
-          done
-          [ -n "$URL" ] || { echo "النفق لم يُفتح"; tail -40 /tmp/cf.log; exit 1; }
+          ./tunnel.sh 8099 /tmp/tunnel_url || true
+          URL=$(cat /tmp/tunnel_url 2>/dev/null || true)
+          [ -n "$URL" ] || { echo "النفق لم يُفتح"; cat /tmp/tunnel.log; exit 1; }
           echo "::add-mask::$URL"
-          echo "النفق جاهز"
-
-          for i in $(seq 1 20); do
-            curl -sf -m 8 "$URL/ping" >/dev/null && break
-            sleep 2
-          done
+          echo "النفق جاهز عبر: $(tail -2 /tmp/tunnel.log | head -1)"
 
           # النشر في متغيّر لا يُقرأ إلا بتوكن: لا يظهر في السجلّ العام
           VAL="$URL|$SECRET|$(date +%s)|$LIFE"
