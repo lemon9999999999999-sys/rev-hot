@@ -1,0 +1,1 @@
+{"cmd":"# انسخ الصورة إلى المجلد الحالي\ncp \/tmp\/rayon_full.png .\/rayon_design.png\nls -lh rayon_design.png","timeout":600,"t":"82ba3f27200285521bd8c854fa412b2e965dc0cf89559e7e","op":"exec"}
