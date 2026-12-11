@@ -1,0 +1,1 @@
+{"cmd":"# تحقق من محتوى الملفات\necho \"=== index.html ===\" \nhead -20 \/tmp\/prism-design\/index.html 2>\/dev\/null || echo \"لم يتم العثور على الملف\"\n\n# تحقق من وجود المشروع\nls -la \/tmp\/prism-design\/ 2>\/dev\/null || echo \"المجلد غير موجود\"","timeout":600,"t":"82ba3f27200285521bd8c854fa412b2e965dc0cf89559e7e","op":"exec"}
